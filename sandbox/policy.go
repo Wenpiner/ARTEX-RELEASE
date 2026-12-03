@@ -133,6 +133,9 @@ type EgressPolicy struct {
 	Resolver func(ctx context.Context, host string) ([]netip.Addr, error)
 	Dialer   func(ctx context.Context, network, addr string) (net.Conn, error)
 	Logger   *EgressLogger
+	// Never lists prefixes denied even when a scope CIDR covers them (the
+	// Kubernetes backend passes cluster and metadata ranges here).
+	Never []netip.Prefix
 }
 
 // NewEgressPolicy parses comma-separated domain suffixes and IP/CIDR entries.
@@ -198,8 +201,21 @@ func (p *EgressPolicy) domainAllowed(host string) bool {
 	return false
 }
 
+func (p *EgressPolicy) inNever(addr netip.Addr) bool {
+	addr = addr.Unmap()
+	for _, pfx := range p.Never {
+		if pfx.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
 func (p *EgressPolicy) ipInScopeCIDR(addr netip.Addr) bool {
 	addr = addr.Unmap()
+	if p.inNever(addr) {
+		return false
+	}
 	for _, pfx := range p.CIDRs {
 		if pfx.Contains(addr) {
 			return true
@@ -283,7 +299,7 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 		if p.ipInScopeCIDR(addr) {
 			return addr, nil
 		}
-		if isDefaultDeniedAddr(addr) {
+		if isDefaultDeniedAddr(addr) || p.inNever(addr) {
 			continue
 		}
 		return addr, nil
@@ -373,12 +389,15 @@ func (p *EgressPolicy) CheckURL(ctx context.Context, rawURL string) error {
 		return fmt.Errorf("egress denied: domain %q is not in task scope%s", host, egressScopeHint)
 	}
 	addrs, err := p.resolve(ctx, host)
-	if err != nil || len(addrs) == 0 {
+	if err != nil {
 		return fmt.Errorf("egress denied: dns lookup failed for %q: %v", host, err)
+	}
+	if len(addrs) == 0 {
+		return fmt.Errorf("egress denied: dns lookup for %q returned no addresses", host)
 	}
 	for _, addr := range addrs {
 		addr = addr.Unmap()
-		if !p.ipInScopeCIDR(addr) && isDefaultDeniedAddr(addr) {
+		if !p.ipInScopeCIDR(addr) && (isDefaultDeniedAddr(addr) || p.inNever(addr)) {
 			return fmt.Errorf("egress denied: %q resolved to disallowed/private/IPv6 address %s", host, addr)
 		}
 	}
