@@ -12,6 +12,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/knowledge"
 	acperm "github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -1231,8 +1232,8 @@ func compactNode(n *db.Node) map[string]any {
 	return m
 }
 
-// compactFinding is compactNode plus the vuln-specific vulnclass/severity and
-// the triage status mirrored onto the node payload by SetFindingStatus.
+// compactFinding is compactNode plus the vuln-specific class, canonical CWE
+// when known, normalized severity, and triage status mirrored onto the node.
 func compactFinding(n *db.Node) map[string]any {
 	var p map[string]any
 	_ = json.Unmarshal(n.Payload, &p)
@@ -1242,9 +1243,14 @@ func compactFinding(n *db.Node) map[string]any {
 	}
 	if vc, ok := p["vulnclass"]; ok && vc != nil && vc != "" {
 		m["vulnclass"] = vc
+		if class, ok := vc.(string); ok {
+			if cwe := knowledge.CanonicalCWE(class); cwe != "" {
+				m["cwe"] = cwe
+			}
+		}
 	}
-	if sv, ok := p["severity"]; ok && sv != nil && sv != "" {
-		m["severity"] = sv
+	if sv, ok := p["severity"].(string); ok {
+		m["severity"] = db.NormalizeSeverity(sv)
 	}
 	if st, ok := p["status"]; ok && st != nil && st != "" {
 		m["status"] = st
@@ -1277,7 +1283,7 @@ func countActionableFindings(nodes []*db.Node) int {
 }
 
 func (t *ToolSet) listFindings() actool.CoreTool {
-	return t.readExpTool("list_findings", "List the [confirmed findings] of this task and directly related tasks (compact: id+task_id+intent_id+vulnclass+severity+summary+state+status). Related-task entries carry source_task_id/inherited=true and are read-only. Only findings here; for ordinary exploration facts use list_facts, for details node_detail(id).",
+	return t.readExpTool("list_findings", "List the [confirmed findings] of this task and directly related tasks (compact: id+task_id+intent_id+vulnclass+cwe when known+severity+summary+state+status). Related-task entries carry source_task_id/inherited=true and are read-only. Only findings here; for ordinary exploration facts use list_facts, for details node_detail(id).",
 		obj(map[string]any{}),
 		func(context.Context, json.RawMessage) (actool.Result, error) {
 			f, _ := t.ts.ListByKindWithSources(db.KindFinding, 500)
@@ -3346,7 +3352,7 @@ func (t *ToolSet) PlannerTools() []actool.CoreTool {
 // ARTEX_STATEFUL_LEASE_TTL_S). Read-only; shared by planner and workers.
 func (t *ToolSet) leaseStatus() actool.CoreTool {
 	return readTool("lease_status",
-		"Inspect live per-host mutation leases for stateful targets in this task. Shows, per host, the holder intent id, acquired_at, age_seconds, last_heartbeat, last_heartbeat_age_seconds, ttl_seconds, and stale status. Read-only: if another intent holds the lease on a host you need to mutate, do read-only work, wait for it to finish, or ask the planner to kill_work the holder if stale.",
+		"Inspect live per-host mutation leases for stateful targets in this task. Shows, per host, the holder intent id and summary, acquired_at, age_seconds, last_heartbeat, last_heartbeat_age_seconds, ttl_seconds, and stale status. Read-only: if another intent holds the lease on a host you need to mutate, do read-only work, wait for it to finish, or ask the planner to kill_work the holder if stale.",
 		obj(map[string]any{
 			"host": str("optional hostname to filter to (omit to list all active host leases in this task)"),
 		}),
