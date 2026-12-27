@@ -1866,9 +1866,13 @@ func (t *Traffic) decodedResponseFull(id string) (head string, body []byte, comp
 	}
 	_, _, headers := parseStoredResponseHead(respHead)
 	h := http.Header{}
-	h.Set("Content-Encoding", findHeaderValue(headers, "Content-Encoding"))
+	for _, hdr := range headers {
+		if strings.EqualFold(strings.TrimSpace(hdr.Name), "Content-Encoding") {
+			h.Add("Content-Encoding", hdr.Value)
+		}
+	}
 	ct := findHeaderValue(headers, "Content-Type")
-	if h.Get("Content-Encoding") == "" || isBinaryBody(ct, nil) {
+	if len(h.Values("Content-Encoding")) == 0 || isBinaryBody(ct, nil) {
 		return "", nil, false, false
 	}
 	var src io.Reader = bytes.NewReader(respBody)
@@ -2439,6 +2443,9 @@ func (t *Traffic) deleteWhere(tx *sql.Tx, where string, args ...any) (int64, err
 		// ex_fts is contentless and addressed by rowid, hence the rowid sub-select.
 		if _, err := tx.Exec(`DELETE FROM ex_fts WHERE rowid IN (SELECT rowid FROM exchanges WHERE `+where+`)`, args...); err != nil {
 			return 0, fmt.Errorf("delete full-text index: %w", err)
+		}
+		if _, err := tx.Exec(`DELETE FROM ex_fts_pending WHERE rowid IN (SELECT rowid FROM exchanges WHERE `+where+`)`, args...); err != nil {
+			return 0, fmt.Errorf("delete pending full-text index: %w", err)
 		}
 	}
 	if _, err := tx.Exec(`DELETE FROM exchange_bodies WHERE id IN (SELECT id FROM exchanges WHERE `+where+`)`, args...); err != nil {
