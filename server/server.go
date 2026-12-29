@@ -397,6 +397,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 				Headed:              s.sharedBrowserHeaded,
 				OperatorLockTimeout: s.sharedBrowserLockTimeout,
 				TaskProxy:           s.browserProxyForTask,
+				Harvest:             s.cdpHarvestHooks(),
 			})
 		}
 		wireAgentAugment(m.pg, s.skillDir, s.hostTools, s.execPriv, s.browser, s.browserProxyForTask) // wire visible skills/MCP + traffic/orchestration host tools into the agent toolset
@@ -783,6 +784,7 @@ func configFromProfile(p *db.LLMProfile) (agent.Config, bool) {
 	cfg.UserAgent = p.UserAgent
 	cfg.CustomHeaders = p.CustomHeaders
 	cfg.Options = p.Options
+	agent.ApplyOpenAIDefaults(&cfg)
 	// Ollama profiles run keyless (local server); the other formats need a key.
 	if cfg.APIKey == "" && cfg.NeedsAPIKey() {
 		return cfg, false
@@ -832,6 +834,9 @@ func (s *Server) prepareLegacyLLMProfile(cfg agent.Config) (*db.LLMProfile, erro
 			retry = p.Retry
 			break
 		}
+	}
+	if cfg.MaxTokensField != "" {
+		maxTokensField = cfg.MaxTokensField
 	}
 	return &db.LLMProfile{
 		ID: id, Name: "default", Format: format, Model: cfg.Model, BaseURL: cfg.BaseURL, Proxy: cfg.Proxy,
@@ -2090,6 +2095,7 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 	cfg.ThinkingType = req.ThinkingType
 	cfg.ReasoningEffort = req.ReasoningEffort
 	cfg.CustomHeaders = req.CustomHeaders
+	agent.ApplyOpenAIDefaults(&cfg)
 	if k := req.ContextWindowK; k > 0 { // 0 = keep default (200K); cap at 1M
 		if k > 1000 {
 			k = 1000
@@ -2256,6 +2262,7 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	if cfg.Format != llm.FormatOpenAI || cfg.MaxTokensField != llm.MaxTokensFieldCompletion {
 		cfg.MaxTokensField = ""
 	}
+	agent.ApplyOpenAIDefaults(&cfg)
 	cfg.ExtraBody = resolveExtraBody(req.ExtraBody, stored,
 		stored != nil && sameLLMCredentialRoute(cfg, stored.Format, stored.BaseURL, stored.Proxy))
 	extra, err := agent.ParseExtraBody(cfg.ExtraBody)
@@ -3171,14 +3178,23 @@ func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Kind   string `json:"kind"`
 		Value  string `json:"value"`
+		Port   *int   `json:"port,omitempty"`
 		Reason string `json:"reason"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, 400, "invalid JSON")
 		return
 	}
+	explicitPort := 0
+	if body.Port != nil {
+		if *body.Port < 0 || *body.Port > 65535 {
+			writeErr(w, 400, fmt.Sprintf("invalid port %d: must be between 0 and 65535", *body.Port))
+			return
+		}
+		explicitPort = *body.Port
+	}
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
-	ts, err := as.AddOperatorScope(taskID, body.Kind, body.Value, body.Reason)
+	ts, err := as.AddOperatorScopeWithPort(taskID, body.Kind, body.Value, explicitPort, body.Reason)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
@@ -3208,7 +3224,13 @@ func notifyScopeApproval(t *Task, ts db.TaskScope) bool {
 
 // scopeApprovalTarget names a task scope row in an approval trigger.
 func scopeApprovalTarget(ts db.TaskScope) string {
-	for _, label := range []string{ts.Domain, ts.Net, ts.Value, ts.CompanyName} {
+	if ts.Domain != "" {
+		return db.FormatScopeDomainWire(ts.Domain, false, ts.Port)
+	}
+	if ts.Net != "" {
+		return db.FormatScopeCIDRWire(ts.Net, ts.Port)
+	}
+	for _, label := range []string{ts.Value, ts.CompanyName} {
 		if label != "" {
 			return label
 		}
