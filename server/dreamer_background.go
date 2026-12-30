@@ -518,6 +518,7 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 			code = "model_unavailable"
 			return
 		}
+		provider = s.llmLimits.Wrap(profile.ID, provider)
 	}
 	if ctx.Err() != nil || !valid() {
 		return
@@ -537,6 +538,7 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 		fallbackCfg.MaxTokens = cfg.MaxTokens
 		fallbackProvider, buildErr := s.guardModelConfig(fallbackCfg).NewProvider()
 		if buildErr == nil {
+			fallbackProvider = s.llmLimits.Wrap(profile.ID, fallbackProvider)
 			diag.fallbackUsed = true
 			var retryUsed llm.Usage
 			fallbackAttempts := max(agent.DreamerMaxAttempts-1, 1)
@@ -642,7 +644,7 @@ AND (
         WHEN f.payload->>'provenance_activity_id' ~ '^[0-9]{1,18}$' THEN (f.payload->>'provenance_activity_id')::bigint
         WHEN f.payload->>'provenance_activity_id' ~ '^[0-9]{19}$' AND f.payload->>'provenance_activity_id' <= '9223372036854775807' THEN (f.payload->>'provenance_activity_id')::bigint
       END OFFSET 0) pa
-    WHERE pa.exploration_id=f.exploration_id AND ` + db.DreamerEligibleActivitySQL("pa") + `)
+    WHERE pa.exploration_id=f.exploration_id AND ` + db.DreamerEligibleActivityByIDSQL("pa") + `)
 )
 ORDER BY newest.id DESC LIMIT 20`
 
